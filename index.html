@@ -1,0 +1,953 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#ea580c" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="隨便吃什麼" />
+  <title>隨便吃什麼｜全臺中極速美食地圖 APP</title>
+
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./icon.svg" />
+
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+
+  <style>
+    :root { --sat: env(safe-area-inset-top, 0px); --sab: env(safe-area-inset-bottom, 0px); }
+    html, body {
+      height: 100%; overscroll-behavior: none; background-color: #faf8f5; color: #1f2937;
+      font-family: "Inter", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .app-shell { height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+    .pt-safe { padding-top: max(0.5rem, var(--sat)); }
+    .pb-safe { padding-bottom: max(0.5rem, var(--sab)); }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .list-scroll::-webkit-scrollbar { width: 6px; }
+    .list-scroll::-webkit-scrollbar-thumb { background-color: #d6d3d1; border-radius: 9999px; }
+    #map { width: 100%; height: 100%; z-index: 1; }
+    .food-pin {
+      display: flex; align-items: center; justify-content: center;
+      width: 26px; height: 26px; border-radius: 9999px; background: #ea580c; color: #fff;
+      font-weight: 700; font-size: 11px; border: 2px solid #fff;
+      box-shadow: 0 2px 8px rgba(234, 88, 12, 0.4); transition: transform 0.16s ease;
+    }
+    .food-pin.fav-pin { background: #e11d48; }
+    .food-pin.active-pin { background: #0f766e; transform: scale(1.3); z-index: 999 !important; }
+    .cluster-bubble {
+      display: flex; align-items: center; justify-content: center; border-radius: 9999px;
+      background: rgba(234, 88, 12, 0.92); color: #fff; font-weight: 800; font-size: 13px;
+      border: 3px solid #fff; box-shadow: 0 3px 12px rgba(234, 88, 12, 0.45);
+    }
+    .center-pin {
+      width: 18px; height: 18px; border-radius: 9999px; background: #2563eb;
+      border: 3px solid #fff; box-shadow: 0 0 0 6px rgba(37, 99, 235, 0.25);
+    }
+    .slot-flash { animation: pulseGlow 0.18s ease-in-out infinite alternate; }
+    @keyframes pulseGlow { from { transform: scale(1); } to { transform: scale(1.02); } }
+    .sheet-enter { animation: slideUp 0.2s ease-out; }
+    @keyframes slideUp { from { transform: translateY(16px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="bg-white border-b border-stone-200 z-30 shrink-0 pt-safe shadow-sm">
+      <div class="max-w-7xl mx-auto px-3 sm:px-5 pb-2 flex flex-col gap-2">
+        <!-- Row 1: Unified Instant Search Bar + Radius + Desktop Actions -->
+        <div class="flex items-center gap-2">
+          <div class="hidden lg:flex items-center gap-2.5 mr-2 shrink-0">
+            <div class="w-9 h-9 rounded-xl bg-orange-600 text-white flex items-center justify-center shadow-sm">
+              <i data-lucide="utensils" class="w-5 h-5"></i>
+            </div>
+            <div>
+              <h1 class="text-base font-bold text-stone-900 leading-tight">隨便吃什麼</h1>
+              <p id="statusSubtitle" class="text-[11px] text-stone-500 max-w-[210px] truncate">載入全臺中資料庫中...</p>
+            </div>
+          </div>
+
+          <form id="smartSearchForm" class="flex-1 flex items-center gap-1.5 min-w-0">
+            <div class="relative flex-1 min-w-0">
+              <i data-lucide="search" class="w-4 h-4 text-orange-600 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+              <input id="smartSearchInput" type="text" placeholder="秒搜全臺中地名、路名或料理（如：公益路、屋馬、拉麵、大甲）"
+                class="w-full pl-9 pr-8 py-2 rounded-xl border border-stone-300 bg-stone-50 focus:bg-white text-sm focus:outline-none focus:ring-2 focus:ring-orange-500" />
+              <button id="clearSearchBtn" type="button" aria-label="清除搜尋" class="hidden absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700">
+                <i data-lucide="x-circle" class="w-4 h-4"></i>
+              </button>
+            </div>
+            <select id="radiusSelect" aria-label="搜尋半徑" class="px-2 py-2 rounded-xl border border-stone-300 text-xs sm:text-sm bg-white shrink-0">
+              <option value="1000">1 km</option>
+              <option value="2000" selected>2 km</option>
+              <option value="3500">3.5 km</option>
+              <option value="6000">6 km</option>
+              <option value="99999">全臺中</option>
+            </select>
+            <button type="submit" class="px-3 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs sm:text-sm font-semibold shrink-0">搜尋</button>
+          </form>
+
+          <div class="hidden lg:flex items-center gap-1.5 shrink-0">
+            <button id="desktopRandomBtn" type="button" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold shadow-sm">
+              <i data-lucide="dices" class="w-4 h-4"></i><span>幫我抽一家</span>
+            </button>
+            <button id="desktopInstallBtn" type="button" class="hidden inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-orange-50 text-orange-800 border border-orange-200 text-sm font-semibold">
+              <i data-lucide="download" class="w-4 h-4"></i><span>安裝 APP</span>
+            </button>
+            <button id="desktopToolsBtn" type="button" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-stone-300 bg-white hover:bg-stone-50 text-stone-700 text-sm font-medium">
+              <i data-lucide="sliders-horizontal" class="w-4 h-4"></i><span>工具</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Row 2: 14 Taichung Hotspots (0ms Instant Jump) -->
+        <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar text-xs">
+          <span class="text-stone-400 font-medium shrink-0">秒切區域：</span>
+          <div id="hotspotButtons" class="flex items-center gap-1.5 shrink-0">
+            <button type="button" data-lat="24.1378" data-lng="120.6834" data-name="臺中火車站" class="hotspot-btn px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-orange-100 text-stone-700 font-medium">臺中火車站</button>
+            <button type="button" data-lat="24.1791" data-lng="120.6465" data-name="逢甲夜市" class="hotspot-btn px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-orange-100 text-stone-700 font-medium">逢甲夜市</button>
+            <button type="button" data-lat="24.1502" data-lng="120.6626" data-name="勤美綠園道" class="hotspot-btn px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-orange-100 text-stone-700 font-medium">勤美綠園道</button>
+            <button type="button" data-lat="24.1498" data-lng="120.6851" data-name="一中商圈" class="hotspot-btn px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-orange-100 text-stone-700 font-medium">一中商圈</button>
+            <button type="button" data-lat="24.1645" data-lng="120.6412" data-name="七期市府" class="hotspot-btn px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-orange-100 text-stone-700 font-medium">七期市府</button>
+            <button type="button" data-lat="24.1815" data-lng="120.5930" data-name="東海夜市" class="hotspot-btn px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-orange-100 text-stone-700 font-medium">東海夜市</button>
+            <button type="button" data-lat="24.1780" data-lng="120.6860" data-name="北屯區" class="hotspot-btn px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-orange-100 text-stone-700 font-medium">北屯區</button>
+            <button type="button" data-lat="24.1508" data-lng="120.6467" data-name="南屯公益路" class="hotspot-btn px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-orange-100 text-stone-700 font-medium">南屯公益路</button>
+            <button type="button" data-lat="24.2520" data-lng="120.7191" data-name="豐原廟東" class="hotspot-btn px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-orange-100 text-stone-700 font-medium">豐原廟東</button>
+            <button type="button" data-lat="24.1049" data-lng="120.6830" data-name="大里區" class="hotspot-btn px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-orange-100 text-stone-700 font-medium">大里區</button>
+            <button type="button" data-lat="24.2565" data-lng="120.5305" data-name="梧棲區" class="hotspot-btn px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-orange-100 text-stone-700 font-medium">梧棲區</button>
+            <button type="button" data-lat="24.2695" data-lng="120.5745" data-name="清水區" class="hotspot-btn px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-orange-100 text-stone-700 font-medium">清水區</button>
+            <button type="button" data-lat="24.2362" data-lng="120.5584" data-name="沙鹿區" class="hotspot-btn px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-orange-100 text-stone-700 font-medium">沙鹿區</button>
+            <button type="button" data-lat="24.3446" data-lng="120.6234" data-name="大甲鎮瀾宮" class="hotspot-btn px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-orange-100 text-stone-700 font-medium">大甲區</button>
+          </div>
+        </div>
+
+        <!-- Row 3: Category Chips + Open Now -->
+        <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          <button id="openNowToggleBtn" type="button" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-stone-300 bg-white text-stone-700 text-xs font-semibold shrink-0">
+            <span id="openNowDot" class="w-2 h-2 rounded-full bg-stone-400"></span><span>排除打烊</span>
+          </button>
+          <div id="filterChips" class="flex items-center gap-1.5 shrink-0">
+            <button type="button" data-chip="all" class="chip-btn px-3 py-1 rounded-full text-xs font-semibold bg-orange-600 text-white">全部</button>
+            <button type="button" data-chip="restaurant" class="chip-btn px-3 py-1 rounded-full text-xs font-medium bg-stone-100 text-stone-700">餐廳／正餐</button>
+            <button type="button" data-chip="fast_food" class="chip-btn px-3 py-1 rounded-full text-xs font-medium bg-stone-100 text-stone-700">小吃／速食</button>
+            <button type="button" data-chip="cafe" class="chip-btn px-3 py-1 rounded-full text-xs font-medium bg-stone-100 text-stone-700">咖啡／甜點</button>
+            <button type="button" data-chip="drink_bakery" class="chip-btn px-3 py-1 rounded-full text-xs font-medium bg-stone-100 text-stone-700">飲料／烘焙</button>
+            <button type="button" data-chip="bar" class="chip-btn px-3 py-1 rounded-full text-xs font-medium bg-stone-100 text-stone-700">餐酒／宵夜</button>
+            <button type="button" data-chip="favorites" class="chip-btn px-3 py-1 rounded-full text-xs font-medium bg-stone-100 text-stone-700">全區收藏（<span id="favCountBadge">0</span>）</button>
+            <button type="button" data-chip="excluded" class="chip-btn px-3 py-1 rounded-full text-xs font-medium bg-stone-100 text-stone-700">已略過（<span id="excludedCountBadge">0</span>）</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="flex-1 min-h-0 flex relative overflow-hidden max-w-7xl w-full mx-auto lg:p-4 lg:gap-4">
+      <!-- Map Panel -->
+      <section id="mapPanel" class="flex-1 lg:flex-none lg:w-7/12 relative bg-stone-200 lg:rounded-2xl lg:border lg:border-stone-200 overflow-hidden shadow-sm">
+        <div id="map"></div>
+
+        <div class="absolute top-3 left-12 right-14 lg:right-auto z-[400] pointer-events-none flex">
+          <div class="pointer-events-auto inline-flex items-center gap-1.5 bg-white/95 backdrop-blur px-3 py-1.5 rounded-full shadow-md border border-stone-200 text-xs text-stone-700 max-w-full">
+            <span class="w-2 h-2 rounded-full bg-emerald-500 shrink-0"></span>
+            <span id="mapSummaryText" class="truncate font-medium">正在載入全臺中資料庫...</span>
+          </div>
+        </div>
+
+        <div id="searchAreaPillWrap" class="hidden absolute top-14 left-1/2 -translate-x-1/2 z-[400]">
+          <button id="searchAreaPillBtn" type="button" class="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-stone-900 text-white text-xs font-bold shadow-lg active:scale-95">
+            <i data-lucide="crosshair" class="w-3.5 h-3.5"></i><span>秒切搜尋這附近</span>
+          </button>
+        </div>
+
+        <div class="absolute right-3 bottom-5 z-[400] flex flex-col gap-2">
+          <button id="fabLocateBtn" type="button" title="定位找附近" class="w-11 h-11 rounded-full bg-white text-blue-600 shadow-lg border border-stone-200 flex items-center justify-center active:scale-95">
+            <i data-lucide="crosshair" class="w-5 h-5"></i>
+          </button>
+          <button id="fabFitBtn" type="button" title="縮放至全部點位" class="w-11 h-11 rounded-full bg-white text-stone-700 shadow-lg border border-stone-200 flex items-center justify-center active:scale-95">
+            <i data-lucide="maximize-2" class="w-4 h-4"></i>
+          </button>
+          <button id="fabBasemapBtn" type="button" title="切換地圖底圖" class="w-11 h-11 rounded-full bg-white text-stone-700 shadow-lg border border-stone-200 flex items-center justify-center active:scale-95">
+            <i data-lucide="layers" class="w-4 h-4"></i>
+          </button>
+        </div>
+      </section>
+
+      <!-- List Panel -->
+      <section id="listPanel" class="hidden lg:flex flex-1 lg:flex-none lg:w-5/12 flex-col bg-white lg:rounded-2xl lg:border lg:border-stone-200 overflow-hidden shadow-sm min-h-0">
+        <div class="px-3.5 py-2.5 border-b border-stone-100 flex items-center justify-between gap-2 shrink-0 bg-white">
+          <h2 id="listHeading" class="text-sm font-bold text-stone-800 truncate">附近美食（依距離）</h2>
+          <div class="flex items-center gap-2 shrink-0">
+            <button id="viewFavsOnMapBtn" type="button" class="hidden lg:hidden text-xs font-semibold text-orange-700">在地圖檢視</button>
+            <button id="clearExcludedBtn" type="button" class="hidden text-xs font-semibold text-orange-700">全部復原</button>
+            <span id="listCountText" class="text-xs font-bold px-2.5 py-0.5 rounded-full bg-orange-100 text-orange-800">0 家</span>
+          </div>
+        </div>
+        <div id="restaurantList" class="flex-1 min-h-0 overflow-y-auto divide-y divide-stone-100 list-scroll"></div>
+      </section>
+    </main>
+
+    <!-- Mobile Bottom Navigation -->
+    <nav class="lg:hidden bg-white border-t border-stone-200 shrink-0 z-30 pb-safe shadow-[0_-2px_10px_rgba(0,0,0,0.04)]">
+      <div class="grid grid-cols-5 items-end px-1 pt-1.5">
+        <button type="button" data-nav="map" class="mobile-nav-btn flex flex-col items-center py-1 gap-0.5 text-orange-600">
+          <i data-lucide="map" class="w-5 h-5"></i><span class="text-[10px] font-bold">地圖</span>
+        </button>
+        <button type="button" data-nav="list" class="mobile-nav-btn flex flex-col items-center py-1 gap-0.5 text-stone-500">
+          <div class="relative">
+            <i data-lucide="list" class="w-5 h-5"></i>
+            <span id="navListBadge" class="absolute -top-1.5 -right-3 min-w-[18px] h-[16px] px-1 rounded-full bg-stone-200 text-stone-700 text-[9px] font-bold flex items-center justify-center">0</span>
+          </div>
+          <span class="text-[10px] font-semibold">清單</span>
+        </button>
+        <div class="flex flex-col items-center justify-end -mt-5 pb-0.5">
+          <button id="mobileRandomBtn" type="button" aria-label="抽一家" class="w-14 h-14 rounded-full bg-gradient-to-br from-teal-600 to-teal-800 text-white shadow-lg border-4 border-white flex items-center justify-center active:scale-95">
+            <i data-lucide="dices" class="w-6 h-6"></i>
+          </button>
+          <span class="text-[10px] font-bold text-teal-800 mt-0.5">抽一家</span>
+        </div>
+        <button type="button" data-nav="favorites" class="mobile-nav-btn flex flex-col items-center py-1 gap-0.5 text-stone-500">
+          <div class="relative">
+            <i data-lucide="heart" class="w-5 h-5"></i>
+            <span id="navFavBadge" class="hidden absolute -top-1.5 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-600 text-white text-[9px] font-bold flex items-center justify-center">0</span>
+          </div>
+          <span class="text-[10px] font-semibold">收藏</span>
+        </button>
+        <button type="button" data-nav="tools" class="mobile-nav-btn flex flex-col items-center py-1 gap-0.5 text-stone-500">
+          <i data-lucide="menu" class="w-5 h-5"></i><span class="text-[10px] font-semibold">工具</span>
+        </button>
+      </div>
+    </nav>
+  </div>
+
+  <!-- Random Picker Modal -->
+  <div id="randomModal" class="hidden fixed inset-0 z-[1000] bg-stone-900/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-3">
+    <div id="randomModalCard" class="sheet-enter bg-white w-full max-w-md rounded-3xl shadow-2xl border border-orange-100 overflow-hidden">
+      <div class="bg-gradient-to-r from-orange-500 to-amber-500 px-5 py-3.5 text-white flex items-center justify-between">
+        <div class="flex items-center gap-2 text-xs font-bold"><i data-lucide="sparkles" class="w-4 h-4"></i><span id="randomStatusText">今日隨機推薦</span></div>
+        <button id="closeRandomModalBtn" type="button" class="p-1 rounded-full hover:bg-white/20"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+      <div class="p-5">
+        <h2 id="randomWinnerName" class="text-xl font-extrabold text-stone-900">抽選中...</h2>
+        <div id="randomWinnerBadges" class="flex items-center gap-1.5 flex-wrap mt-2 text-xs"></div>
+        <p id="randomWinnerMeta" class="text-sm text-stone-600 mt-2.5"></p>
+        <div class="grid grid-cols-2 gap-2 mt-5">
+          <a id="randomWinnerNav" href="https://www.google.com/maps" target="_blank" rel="noopener noreferrer" class="inline-flex items-center justify-center gap-1.5 px-3 py-3 rounded-xl bg-orange-600 text-white text-xs sm:text-sm font-bold shadow-sm">
+            <i data-lucide="navigation" class="w-4 h-4"></i><span>座標導航</span>
+          </a>
+          <a id="randomWinnerReview" href="https://www.google.com/maps" target="_blank" rel="noopener noreferrer" class="inline-flex items-center justify-center gap-1.5 px-3 py-3 rounded-xl bg-amber-500 text-white text-xs sm:text-sm font-bold shadow-sm">
+            <i data-lucide="star" class="w-4 h-4"></i><span>看評價</span>
+          </a>
+          <button id="locateWinnerBtn" type="button" class="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-stone-100 text-stone-800 text-xs font-bold">
+            <i data-lucide="map-pin" class="w-4 h-4 text-orange-600"></i><span>看地圖位置</span>
+          </button>
+          <button id="favWinnerBtn" type="button" class="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-stone-100 text-stone-800 text-xs font-bold">
+            <i data-lucide="heart" class="w-4 h-4"></i><span id="favWinnerText">加入收藏</span>
+          </button>
+          <button id="rerollBtn" type="button" class="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-teal-200 bg-teal-50 text-teal-800 text-xs font-bold">
+            <i data-lucide="dices" class="w-4 h-4"></i><span>再抽一次</span>
+          </button>
+          <button id="excludeWinnerBtn" type="button" class="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-stone-200 bg-white text-stone-700 text-xs font-bold">
+            <i data-lucide="eye-off" class="w-4 h-4"></i><span>略過並重抽</span>
+          </button>
+        </div>
+        <button id="copyWinnerAddrBtn" type="button" class="mt-2.5 w-full py-2 rounded-xl text-xs font-semibold text-stone-500 hover:bg-stone-100 flex items-center justify-center gap-1.5">
+          <i data-lucide="copy" class="w-3.5 h-3.5"></i><span>複製店名與地址（貼到 Google Maps）</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tools Modal -->
+  <div id="toolsModal" class="hidden fixed inset-0 z-[1000] bg-stone-900/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="sheet-enter bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden pb-safe">
+      <div class="px-5 py-4 border-b border-stone-100 flex items-center justify-between">
+        <h2 class="text-base font-bold text-stone-900">APP 工具與資料庫資訊</h2>
+        <button id="closeToolsModalBtn" type="button" class="p-1.5 rounded-full bg-stone-100 text-stone-600"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+      <div class="p-4 flex flex-col gap-2.5 text-sm">
+        <button id="pwaInstallBtn" type="button" class="hidden w-full flex items-center justify-between px-4 py-3 rounded-xl bg-orange-600 text-white font-bold shadow-sm">
+          <span class="flex items-center gap-2.5"><i data-lucide="smartphone" class="w-5 h-5"></i>安裝此美食地圖到手機桌面</span>
+          <i data-lucide="chevron-right" class="w-4 h-4"></i>
+        </button>
+        <button id="shareFavsBtn" type="button" class="w-full flex items-center justify-between px-4 py-3 rounded-xl bg-orange-50 text-orange-900 font-semibold">
+          <span class="flex items-center gap-2.5"><i data-lucide="share-2" class="w-4 h-4 text-orange-600"></i>分享我的全區收藏清單</span>
+          <span id="toolsFavCount" class="text-xs px-2 py-0.5 rounded-full bg-white text-orange-700 font-bold">0 家</span>
+        </button>
+        <button id="toolsBasemapBtn" type="button" class="w-full flex items-center justify-between px-4 py-3 rounded-xl bg-stone-50 text-stone-800 font-medium">
+          <span class="flex items-center gap-2.5"><i data-lucide="layers" class="w-4 h-4 text-stone-500"></i>切換底圖（街道／衛星／OSM）</span>
+          <span id="basemapLabel" class="text-xs font-bold text-stone-600">街道圖</span>
+        </button>
+        <div class="grid grid-cols-2 gap-2 pt-1">
+          <input id="jsonFileInput" type="file" accept=".json,application/json" class="hidden" />
+          <button id="importJsonBtn" type="button" class="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-stone-200 text-stone-700 text-xs font-semibold">
+            <i data-lucide="upload" class="w-4 h-4"></i><span>匯入 JSON</span>
+          </button>
+          <button id="exportJsonBtn" type="button" class="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-stone-200 text-stone-700 text-xs font-semibold">
+            <i data-lucide="download" class="w-4 h-4"></i><span>匯出目前清單</span>
+          </button>
+        </div>
+        <div id="dbInfoBox" class="text-[11px] text-stone-500 bg-stone-50 rounded-xl p-3 leading-relaxed">
+          正在讀取全臺中靜態資料庫...
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" role="status" aria-live="polite" class="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-[1200] hidden w-[90%] max-w-sm bg-stone-900/95 text-white text-xs sm:text-sm text-center px-4 py-2.5 rounded-2xl shadow-xl"></div>
+
+  <script>
+    // PWA 註冊與安裝
+    let deferredInstallPrompt = null;
+    if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
+      window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js").catch(() => {}));
+    }
+    window.addEventListener("beforeinstallprompt", (e) => {
+      e.preventDefault(); deferredInstallPrompt = e;
+      document.getElementById("pwaInstallBtn").classList.remove("hidden");
+      document.getElementById("desktopInstallBtn").classList.remove("hidden");
+    });
+    async function triggerInstall() {
+      if (!deferredInstallPrompt) return showToast("請用瀏覽器選單「加入主畫面」安裝");
+      deferredInstallPrompt.prompt();
+      const { outcome } = await deferredInstallPrompt.userChoice;
+      if (outcome === "accepted") {
+        document.getElementById("pwaInstallBtn").classList.add("hidden");
+        document.getElementById("desktopInstallBtn").classList.add("hidden");
+      }
+      deferredInstallPrompt = null;
+    }
+
+    // 內建全臺中常見地標＆29區座標（本機秒跳，完全不依賴外部定位 API）
+    const TAICHUNG_LANDMARKS = [
+      { keys: ["火車站", "中區", "第二市場", "宮原眼科"], name: "臺中火車站（中區）", lat: 24.1378, lng: 120.6834 },
+      { keys: ["逢甲", "逢甲夜市", "西屯"], name: "逢甲夜市（西屯）", lat: 24.1791, lng: 120.6465 },
+      { keys: ["勤美", "草悟道", "審計", "西區", "美術館"], name: "勤美綠園道（西區）", lat: 24.1502, lng: 120.6626 },
+      { keys: ["一中", "一中街", "中友", "北區", "中國醫"], name: "一中商圈（北區）", lat: 24.1498, lng: 120.6851 },
+      { keys: ["七期", "市政府", "大遠百", "新光三越", "歌劇院", "秋紅谷"], name: "七期市府", lat: 24.1645, lng: 120.6412 },
+      { keys: ["東海", "東海夜市", "東海大學"], name: "東海夜市", lat: 24.1815, lng: 120.5930 },
+      { keys: ["公益路", "南屯", "文心森林"], name: "南屯公益路", lat: 24.1508, lng: 120.6467 },
+      { keys: ["北屯", "崇德", "大坑", "洲際"], name: "北屯區", lat: 24.1780, lng: 120.6860 },
+      { keys: ["豐原", "廟東"], name: "豐原廟東", lat: 24.2520, lng: 120.7191 },
+      { keys: ["大里"], name: "大里區", lat: 24.1049, lng: 120.6830 },
+      { keys: ["太平"], name: "太平區", lat: 24.1264, lng: 120.7185 },
+      { keys: ["霧峰"], name: "霧峰區", lat: 24.0616, lng: 120.7003 },
+      { keys: ["烏日", "高鐵"], name: "烏日高鐵區", lat: 24.1118, lng: 120.6157 },
+      { keys: ["梧棲", "三井"], name: "梧棲區", lat: 24.2565, lng: 120.5305 },
+      { keys: ["清水", "高美"], name: "清水區", lat: 24.2695, lng: 120.5745 },
+      { keys: ["沙鹿", "靜宜", "弘光"], name: "沙鹿區", lat: 24.2362, lng: 120.5584 },
+      { keys: ["大甲", "鎮瀾宮"], name: "大甲區", lat: 24.3446, lng: 120.6234 },
+      { keys: ["潭子"], name: "潭子區", lat: 24.2095, lng: 120.7052 },
+      { keys: ["大雅"], name: "大雅區", lat: 24.2291, lng: 120.6478 },
+      { keys: ["神岡"], name: "神岡區", lat: 24.2577, lng: 120.6615 },
+      { keys: ["后里", "麗寶"], name: "后里區", lat: 24.3049, lng: 120.7107 },
+      { keys: ["東勢"], name: "東勢區", lat: 24.2586, lng: 120.8277 },
+      { keys: ["南區", "興大", "中興大學", "忠孝夜市"], name: "南區（興大／忠孝）", lat: 24.1245, lng: 120.6752 },
+      { keys: ["東區", "Lalaport", "旱溪"], name: "東區（LaLaport）", lat: 24.1342, lng: 120.6928 }
+    ];
+
+    const STORAGE_FAV_KEY = "taichung_live_food_favs_v3";
+    const STORAGE_EXCLUDED_KEY = "taichung_live_food_excluded_v1";
+    const PAGE_SIZE = 100;
+
+    function loadStorage(k, fb) { try { const r = localStorage.getItem(k); return r ? JSON.parse(r) : fb; } catch { return fb; } }
+    function saveStorage(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+    function escapeHtml(s) { return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;"); }
+
+    function buildGoogleLinks(name, lat, lng) {
+      const ok = Number.isFinite(lat) && Number.isFinite(lng);
+      return {
+        navUrl: ok ? `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}` : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(name + " 臺中")}`,
+        searchUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(name + " 臺中")}`
+      };
+    }
+
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg; el.classList.remove("hidden");
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.add("hidden"), 2800);
+    }
+
+    function haversineMeters(lat1, lng1, lat2, lng2) {
+      if (![lat1, lng1, lat2, lng2].every(Number.isFinite)) return NaN;
+      const R = 6371000, rad = (d) => (d * Math.PI) / 180;
+      const dLat = rad(lat2 - lat1), dLng = rad(lng2 - lng1);
+      const a = Math.sin(dLat / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLng / 2) ** 2;
+      return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+    }
+    function formatDistance(m) { return !Number.isFinite(m) ? "" : m < 1000 ? `${m} 公尺` : `${(m / 1000).toFixed(1)} 公里`; }
+
+    function evaluateOpenStatus(hoursStr) {
+      if (!hoursStr) return "unknown";
+      const raw = String(hoursStr).trim();
+      if (!raw) return "unknown";
+      if (/^24\/7$/i.test(raw)) return "open";
+      const days = ["su", "mo", "tu", "we", "th", "fr", "sa"];
+      const now = new Date(), today = now.getDay(), nowM = now.getHours() * 60 + now.getMinutes();
+      let matched = false, openNow = false;
+      for (const seg of raw.split(";").map((s) => s.trim()).filter(Boolean)) {
+        const lower = seg.toLowerCase();
+        let applies = true, timePart = lower;
+        const m = lower.match(/^([a-z]{2}(?:-[a-z]{2})?(?:,[a-z]{2}(?:-[a-z]{2})?)*)\s+(.+)$/);
+        if (m) {
+          applies = false; timePart = m[2];
+          for (const dp of m[1].split(",")) {
+            if (dp.includes("-")) {
+              const [s, e] = dp.split("-").map((x) => days.indexOf(x));
+              if (s !== -1 && e !== -1 && (s <= e ? (today >= s && today <= e) : (today >= s || today <= e))) applies = true;
+            } else if (days.indexOf(dp) === today) applies = true;
+          }
+        }
+        if (!applies) continue;
+        if (timePart.includes("off") || timePart.includes("closed")) { matched = true; openNow = false; continue; }
+        const ranges = timePart.match(/\d{1,2}:\d{2}\s*-\s*\d{1,2}:\d{2}/g);
+        if (ranges) {
+          matched = true;
+          for (const r of ranges) {
+            const [[sh, sm], [eh, em]] = r.split("-").map((x) => x.trim().split(":").map(Number));
+            const sM = sh * 60 + sm; let eM = eh * 60 + em;
+            if (eM <= sM) eM += 1440;
+            const cur = nowM < sM && eM > 1440 ? nowM + 1440 : nowM;
+            if (cur >= sM && cur <= eM) openNow = true;
+          }
+        }
+      }
+      return !matched ? "unknown" : openNow ? "open" : "closed";
+    }
+
+    function renderOpenStatusBadge(h) {
+      const s = evaluateOpenStatus(h);
+      if (s === "open") return `<span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-semibold">營業中</span>`;
+      if (s === "closed") return `<span class="px-1.5 py-0.5 rounded bg-stone-200 text-stone-600 font-semibold">已打烊</span>`;
+      return "";
+    }
+
+    function copyText(text, msg = "已複製！") {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => showToast(msg)).catch(() => fallbackCopy(text, msg));
+      } else fallbackCopy(text, msg);
+    }
+    function fallbackCopy(text, msg) {
+      const ta = document.createElement("textarea");
+      ta.value = text; document.body.appendChild(ta); ta.select();
+      try { document.execCommand("copy"); showToast(msg); } catch {}
+      document.body.removeChild(ta);
+    }
+
+    const state = {
+      masterPlaces: [], // 全臺中所有店家（一次載入，永久免重抓）
+      updatedAt: "",
+      centerLat: 24.1378, centerLng: 120.6834, locationLabel: "臺中火車站", radius: 2000,
+      filteredPlaces: [], visibleLimit: PAGE_SIZE,
+      activeChip: "all", excludeClosed: false, mobileTab: "map",
+      searchKeyword: "", isGlobalSearch: false,
+      selectedId: null, lastWinner: null,
+      favorites: loadStorage(STORAGE_FAV_KEY, {}), excluded: loadStorage(STORAGE_EXCLUDED_KEY, {}),
+      basemapIdx: 0, spinTimer: null
+    };
+
+    // Leaflet + 3 種免費底圖 + 高效能叢集
+    const map = L.map("map", { zoomControl: true }).setView([state.centerLat, state.centerLng], 14);
+    const BASEMAPS = [
+      { name: "街道圖", layer: L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, attribution: "&copy; Esri" }) },
+      { name: "衛星圖", layer: L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, attribution: "&copy; Esri" }) },
+      { name: "OSM 圖", layer: L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "&copy; OpenStreetMap" }) }
+    ];
+    BASEMAPS[0].layer.addTo(map);
+
+    const markerLayer = typeof L.markerClusterGroup === "function"
+      ? L.markerClusterGroup({
+          chunkedLoading: true, maxClusterRadius: 48, spiderfyOnMaxZoom: true, showCoverageOnHover: false,
+          iconCreateFunction: (c) => {
+            const n = c.getChildCount(), sz = n >= 100 ? 46 : n >= 30 ? 40 : 34;
+            return L.divIcon({ html: `<div class="cluster-bubble" style="width:${sz}px;height:${sz}px;">${n}</div>`, className: "", iconSize: [sz, sz] });
+          }
+        }).addTo(map)
+      : L.layerGroup().addTo(map);
+
+    const centerLayer = L.layerGroup().addTo(map);
+    const markersById = new Map();
+
+    map.on("dragend", () => {
+      if (state.activeChip !== "favorites" && state.activeChip !== "excluded") {
+        document.getElementById("searchAreaPillWrap").classList.remove("hidden");
+      }
+    });
+
+    function drawSearchCenter() {
+      centerLayer.clearLayers();
+      if (state.activeChip === "favorites" || state.isGlobalSearch || state.radius >= 50000) return;
+      L.circle([state.centerLat, state.centerLng], {
+        radius: state.radius, color: "#2563eb", weight: 1.5, fillColor: "#3b82f6", fillOpacity: 0.06, dashArray: "5 5"
+      }).addTo(centerLayer);
+      L.marker([state.centerLat, state.centerLng], {
+        icon: L.divIcon({ className: "", html: '<div class="center-pin"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }),
+        interactive: false
+      }).addTo(centerLayer);
+    }
+
+    // 一次讀取靜態資料庫（永久不繁忙）
+    function unpackRecord(raw, idx) {
+      const name = String(raw.n || raw.name || "").trim();
+      const lat = Number(raw.la ?? raw.lat);
+      const lng = Number(raw.ln ?? raw.lng);
+      const address = String(raw.a || raw.address || `${lat}, ${lng}`).trim();
+      const links = buildGoogleLinks(name, lat, lng);
+      return {
+        id: String(raw.id || `tc_${idx}`),
+        name,
+        address,
+        lat,
+        lng,
+        group: raw.g || raw.group || "restaurant",
+        categories: Array.isArray(raw.c || raw.categories) ? (raw.c || raw.categories) : ["餐飲"],
+        open_hours: String(raw.h || raw.open_hours || ""),
+        searchBlob: `${name} ${address} ${(raw.c || raw.categories || []).join(" ")}`.toLowerCase(),
+        google_nav_url: links.navUrl,
+        google_search_url: links.searchUrl
+      };
+    }
+
+    async function initStaticDatabase() {
+      try {
+        const res = await fetch("./taichung_all.json", { cache: "no-cache" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const rawList = Array.isArray(data) ? data : (data.places || []);
+        state.masterPlaces = rawList
+          .filter((x) => x && (x.n || x.name) && Number.isFinite(Number(x.la ?? x.lat)))
+          .map(unpackRecord);
+        state.updatedAt = data.updated_at ? new Date(data.updated_at).toLocaleDateString("zh-TW") : "本地版";
+
+        document.getElementById("statusSubtitle").textContent =
+          `全臺中 ${state.masterPlaces.length.toLocaleString()} 家（更新：${state.updatedAt}）`;
+        document.getElementById("dbInfoBox").innerHTML =
+          `✅ <strong>極速靜態模式已啟用（0 延遲・永不繁忙）</strong><br />收錄總數：<strong>${state.masterPlaces.length.toLocaleString()} 家</strong>全臺中餐飲<br />資料更新日期：${state.updatedAt}（GitHub Actions 每週自動更新）`;
+
+        applyFilters(true);
+      } catch (err) {
+        document.getElementById("mapSummaryText").textContent = "請先部署至 GitHub Pages 或由「工具」匯入 JSON";
+        showToast("讀取 taichung_all.json 失敗，請確認已透過網站開啟");
+      }
+    }
+
+    function ensureLinks(p) {
+      if (p.google_nav_url && p.google_search_url) return p;
+      const l = buildGoogleLinks(p.name, p.lat, p.lng);
+      return { ...p, google_nav_url: l.navUrl, google_search_url: l.searchUrl };
+    }
+
+    // 核心篩選：全本機毫秒級計算（完全無網路等待）
+    function applyFilters(shouldFit = false) {
+      state.visibleLimit = PAGE_SIZE;
+      const kw = state.searchKeyword.trim().toLowerCase();
+
+      if (state.activeChip === "excluded") {
+        state.filteredPlaces = Object.values(state.excluded)
+          .map(ensureLinks)
+          .filter((p) => !kw || `${p.name} ${p.address}`.toLowerCase().includes(kw));
+      } else if (state.activeChip === "favorites") {
+        state.filteredPlaces = Object.values(state.favorites)
+          .map((f) => ensureLinks({
+            ...f,
+            categories: Array.isArray(f.categories) ? f.categories : ["已收藏"],
+            distance: Number.isFinite(f.lat) ? haversineMeters(state.centerLat, state.centerLng, f.lat, f.lng) : NaN
+          }))
+          .filter((p) => (!state.excludeClosed || evaluateOpenStatus(p.open_hours) !== "closed") && (!kw || `${p.name} ${p.address} ${p.categories.join(" ")}`.toLowerCase().includes(kw)))
+          .sort((a, b) => (Number.isFinite(a.distance) ? a.distance : 9e9) - (Number.isFinite(b.distance) ? b.distance : 9e9));
+      } else {
+        const useRadius = !state.isGlobalSearch && state.radius < 50000;
+        const result = [];
+        for (const p of state.masterPlaces) {
+          if (state.excluded[p.id]) continue;
+          if (state.activeChip !== "all" && p.group !== state.activeChip) continue;
+          if (kw && !p.searchBlob.includes(kw)) continue;
+          if (state.excludeClosed && evaluateOpenStatus(p.open_hours) === "closed") continue;
+
+          const dist = haversineMeters(state.centerLat, state.centerLng, p.lat, p.lng);
+          if (useRadius && dist > state.radius) continue;
+
+          result.push({ ...p, distance: dist });
+        }
+        result.sort((a, b) => a.distance - b.distance);
+        state.filteredPlaces = result;
+      }
+
+      drawSearchCenter();
+      renderMarkers();
+      renderList();
+      updateUi();
+      if (shouldFit) fitMapToMarkers();
+    }
+
+    function renderMarkers() {
+      markerLayer.clearLayers();
+      markersById.clear();
+      const isFav = state.activeChip === "favorites";
+      const markersToAdd = [];
+
+      if (state.activeChip !== "excluded") {
+        // 地圖最多同時渲染前 1500 個點位以確保手機 60fps 順滑
+        const cap = Math.min(state.filteredPlaces.length, 1500);
+        for (let idx = 0; idx < cap; idx++) {
+          const p = state.filteredPlaces[idx];
+          if (!Number.isFinite(p.lat) || !Number.isFinite(p.lng)) continue;
+          const cls = p.id === state.selectedId ? "active-pin" : isFav ? "fav-pin" : "";
+          const m = L.marker([p.lat, p.lng], {
+            icon: L.divIcon({ className: "", html: `<div class="food-pin ${cls}">${idx + 1}</div>`, iconSize: [26, 26], iconAnchor: [13, 13], popupAnchor: [0, -14] })
+          });
+          m.bindPopup(() => `
+            <div style="min-width:210px;max-width:260px;font-family:Inter,'Noto Sans TC',sans-serif;">
+              <div style="font-weight:700;font-size:14px;color:#1c1917;">${escapeHtml(p.name)} ${Number.isFinite(p.distance) ? `<span style="font-size:11px;color:#0f766e;">距 ${formatDistance(p.distance)}</span>` : ""}</div>
+              <div style="margin-top:5px;font-size:12px;color:#44403c;">📍 ${escapeHtml(p.address)}</div>
+              ${p.open_hours ? `<div style="margin-top:3px;font-size:12px;color:#57534e;">🕒 ${escapeHtml(p.open_hours)}</div>` : ""}
+              <div style="margin-top:9px;display:flex;gap:6px;">
+                <a href="${escapeHtml(p.google_nav_url)}" target="_blank" rel="noopener noreferrer" style="padding:5px 10px;border-radius:8px;background:#ea580c;color:#fff;font-size:12px;font-weight:700;text-decoration:none;">📍 座標導航</a>
+                <a href="${escapeHtml(p.google_search_url)}" target="_blank" rel="noopener noreferrer" style="padding:5px 10px;border-radius:8px;background:#f59e0b;color:#fff;font-size:12px;font-weight:700;text-decoration:none;">⭐ 看評價</a>
+              </div>
+            </div>
+          `);
+          m.on("click", () => selectPlace(p.id, false));
+          markersToAdd.push(m);
+          markersById.set(p.id, { marker: m, index: idx });
+        }
+        if (typeof markerLayer.addLayers === "function") markerLayer.addLayers(markersToAdd);
+        else markersToAdd.forEach((m) => markerLayer.addLayer(m));
+      }
+
+      const scopeLabel = isFav
+        ? `我的全區收藏（${state.filteredPlaces.length} 家）`
+        : state.isGlobalSearch
+          ? `全臺中搜尋「${state.searchKeyword}」：找到 ${state.filteredPlaces.length} 家`
+          : `${state.locationLabel}（${state.filteredPlaces.length} 家・0 延遲）`;
+      document.getElementById("mapSummaryText").textContent = scopeLabel;
+    }
+
+    function fitMapToMarkers() {
+      const entries = [...markersById.values()].slice(0, 300);
+      if (entries.length === 1) map.setView(entries[0].marker.getLatLng(), 16);
+      else if (entries.length > 1) map.fitBounds(entries.map((e) => e.marker.getLatLng()), { padding: [36, 36], maxZoom: 15 });
+    }
+
+    function renderList() {
+      const el = document.getElementById("restaurantList");
+      const isEx = state.activeChip === "excluded", isFav = state.activeChip === "favorites";
+      document.getElementById("listHeading").textContent = isEx
+        ? "已略過名單"
+        : isFav
+          ? "我的全區美食收藏"
+          : state.isGlobalSearch
+            ? `全臺中搜尋「${state.searchKeyword}」`
+            : `${state.locationLabel} 美食（依距離）`;
+      document.getElementById("clearExcludedBtn").classList.toggle("hidden", !(isEx && Object.keys(state.excluded).length > 0));
+      document.getElementById("viewFavsOnMapBtn").classList.toggle("hidden", !(isFav && state.filteredPlaces.length > 0));
+
+      if (!state.filteredPlaces.length) {
+        el.innerHTML = `<div class="p-8 text-center text-stone-500 text-sm">目前條件找不到店家，試試擴大半徑或清除搜尋關鍵字！</div>`;
+        return;
+      }
+
+      const slice = state.filteredPlaces.slice(0, state.visibleLimit);
+      const cardsHtml = slice.map((p, idx) => {
+        const faved = Boolean(state.favorites[p.id]), sel = state.selectedId === p.id;
+        const badgeBg = sel ? "bg-teal-700" : isFav ? "bg-rose-600" : "bg-orange-600";
+        return `
+          <article data-id="${escapeHtml(p.id)}" class="place-card p-3.5 cursor-pointer transition ${sel ? "bg-orange-50/90 ring-1 ring-inset ring-orange-300" : "hover:bg-stone-50"}">
+            <div class="flex items-start justify-between gap-2">
+              <div class="flex items-start gap-2.5 min-w-0">
+                <span class="w-6 h-6 rounded-full ${badgeBg} text-white text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">${idx + 1}</span>
+                <div class="min-w-0">
+                  <h3 class="text-sm font-bold text-stone-900 truncate">${escapeHtml(p.name)}</h3>
+                  <p class="text-xs text-stone-500 mt-0.5 truncate">${escapeHtml(p.address)}</p>
+                </div>
+              </div>
+              <div class="flex items-center gap-0.5 shrink-0">
+                ${isEx ? `<button type="button" data-restore-id="${escapeHtml(p.id)}" class="restore-btn px-2.5 py-1 rounded-lg bg-stone-100 text-stone-700 text-xs font-semibold">復原</button>` : `
+                  ${!isFav ? `<button type="button" data-exclude-id="${escapeHtml(p.id)}" class="exclude-btn p-1.5 rounded-lg text-stone-400 hover:bg-stone-200/70"><i data-lucide="eye-off" class="w-4 h-4"></i></button>` : ""}
+                  <button type="button" data-fav-id="${escapeHtml(p.id)}" class="fav-btn p-1.5 rounded-lg hover:bg-stone-200/70 ${faved ? "text-rose-600" : "text-stone-400"}"><i data-lucide="heart" class="w-4 h-4 ${faved ? "fill-rose-600" : ""}"></i></button>
+                `}
+              </div>
+            </div>
+            <div class="flex items-center justify-between gap-2 mt-2.5 flex-wrap">
+              <div class="flex items-center gap-1.5 flex-wrap text-[11px]">
+                ${Number.isFinite(p.distance) ? `<span class="px-2 py-0.5 rounded-md bg-teal-50 text-teal-800 font-semibold">${formatDistance(p.distance)}</span>` : ""}
+                ${renderOpenStatusBadge(p.open_hours)}
+                ${(p.categories || []).slice(0, 2).map((c) => `<span class="px-2 py-0.5 rounded-md bg-stone-100 text-stone-700">${escapeHtml(c)}</span>`).join("")}
+              </div>
+              <div class="flex items-center gap-2.5 shrink-0">
+                <a href="${escapeHtml(p.google_nav_url)}" target="_blank" rel="noopener noreferrer" class="nav-link inline-flex items-center gap-0.5 text-xs font-bold text-orange-700"><span>導航</span><i data-lucide="navigation" class="w-3 h-3"></i></a>
+                <a href="${escapeHtml(p.google_search_url)}" target="_blank" rel="noopener noreferrer" class="nav-link inline-flex items-center gap-0.5 text-xs font-bold text-amber-600"><span>評價</span><i data-lucide="star" class="w-3 h-3"></i></a>
+              </div>
+            </div>
+          </article>
+        `;
+      }).join("");
+
+      const moreHtml = state.filteredPlaces.length > state.visibleLimit
+        ? `<div class="p-3 text-center"><button id="loadMoreBtn" type="button" class="px-4 py-2 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold">顯示更多（還有 ${state.filteredPlaces.length - state.visibleLimit} 家）</button></div>`
+        : "";
+
+      el.innerHTML = cardsHtml + moreHtml;
+      if (window.lucide) lucide.createIcons();
+    }
+
+    function updateUi() {
+      const cnt = state.filteredPlaces.length, fc = Object.keys(state.favorites).length, ec = Object.keys(state.excluded).length;
+      document.getElementById("listCountText").textContent = `${cnt} 家`;
+      document.getElementById("navListBadge").textContent = cnt > 999 ? "999+" : String(cnt);
+      document.getElementById("favCountBadge").textContent = String(fc);
+      document.getElementById("excludedCountBadge").textContent = String(ec);
+      document.getElementById("toolsFavCount").textContent = `${fc} 家`;
+      const nfb = document.getElementById("navFavBadge");
+      nfb.textContent = String(fc); nfb.classList.toggle("hidden", fc === 0);
+
+      document.querySelectorAll(".chip-btn").forEach((b) => {
+        b.className = b.dataset.chip === state.activeChip
+          ? "chip-btn px-3 py-1 rounded-full text-xs font-semibold bg-orange-600 text-white"
+          : "chip-btn px-3 py-1 rounded-full text-xs font-medium bg-stone-100 text-stone-700";
+      });
+      document.getElementById("openNowToggleBtn").className = state.excludeClosed
+        ? "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-emerald-500 bg-emerald-50 text-emerald-800 text-xs font-semibold shrink-0"
+        : "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-stone-300 bg-white text-stone-700 text-xs font-semibold shrink-0";
+      document.getElementById("openNowDot").className = `w-2 h-2 rounded-full ${state.excludeClosed ? "bg-emerald-500" : "bg-stone-400"}`;
+      document.getElementById("clearSearchBtn").classList.toggle("hidden", !state.searchKeyword);
+    }
+
+    function setCenter(lat, lng, label) {
+      state.centerLat = lat; state.centerLng = lng; state.locationLabel = label;
+      state.isGlobalSearch = false; state.searchKeyword = "";
+      document.getElementById("smartSearchInput").value = "";
+      document.getElementById("searchAreaPillWrap").classList.add("hidden");
+      if (state.activeChip === "favorites" || state.activeChip === "excluded") state.activeChip = "all";
+      map.setView([lat, lng], state.radius <= 1500 ? 15 : state.radius <= 3500 ? 14 : 13);
+      applyFilters(false);
+    }
+
+    function handleSmartSearch(rawQuery) {
+      const q = rawQuery.trim();
+      if (!q) {
+        state.searchKeyword = ""; state.isGlobalSearch = false;
+        applyFilters(false);
+        return;
+      }
+      // 1. 先比對內建全臺中 24 大熱門區域／地標（0 延遲秒跳）
+      const hitLandmark = TAICHUNG_LANDMARKS.find((lm) => lm.keys.some((k) => q.includes(k)));
+      if (hitLandmark && q.length <= 5) {
+        setCenter(hitLandmark.lat, hitLandmark.lng, hitLandmark.name);
+        showToast(`已定位至「${hitLandmark.name}」`);
+        return;
+      }
+      // 2. 否則直接進行全臺中幾千家店名／路名／料理本機秒搜
+      state.searchKeyword = q;
+      state.isGlobalSearch = true;
+      if (state.activeChip === "excluded") state.activeChip = "all";
+      applyFilters(true);
+      showToast(`全臺中搜尋「${q}」：共找到 ${state.filteredPlaces.length} 家`);
+    }
+
+    function setMobileTab(tab) {
+      state.mobileTab = tab;
+      const mp = document.getElementById("mapPanel"), lp = document.getElementById("listPanel");
+      if (tab === "map") { mp.classList.remove("hidden"); lp.classList.add("hidden"); lp.classList.remove("flex"); setTimeout(() => map.invalidateSize(), 60); }
+      else { mp.classList.add("hidden"); mp.classList.add("lg:block"); lp.classList.remove("hidden"); lp.classList.add("flex"); }
+      document.querySelectorAll(".mobile-nav-btn").forEach((b) => {
+        b.classList.toggle("text-orange-600", b.dataset.nav === tab);
+        b.classList.toggle("text-stone-500", b.dataset.nav !== tab);
+      });
+    }
+
+    function selectPlace(id, fly = true) {
+      state.selectedId = id; renderMarkers(); renderList();
+      const entry = markersById.get(id);
+      if (!entry) return;
+      if (window.innerWidth < 1024 && state.mobileTab !== "map") setMobileTab("map");
+      if (fly) {
+        setTimeout(() => {
+          if (typeof markerLayer.zoomToShowLayer === "function") markerLayer.zoomToShowLayer(entry.marker, () => entry.marker.openPopup());
+          else { map.flyTo(entry.marker.getLatLng(), Math.max(map.getZoom(), 16), { duration: 0.4 }); entry.marker.openPopup(); }
+        }, 80);
+      } else entry.marker.openPopup();
+    }
+
+    function toggleFavorite(p) {
+      if (!p?.id) return;
+      if (state.favorites[p.id]) { delete state.favorites[p.id]; showToast("已移除收藏"); }
+      else {
+        const norm = ensureLinks(p);
+        state.favorites[p.id] = { id: norm.id, name: norm.name, address: norm.address, lat: norm.lat, lng: norm.lng, group: norm.group, categories: norm.categories, open_hours: norm.open_hours, google_nav_url: norm.google_nav_url, google_search_url: norm.google_search_url };
+        showToast(`已收藏「${norm.name}」`);
+      }
+      saveStorage(STORAGE_FAV_KEY, state.favorites);
+      applyFilters(false);
+    }
+
+    function runRandomPicker() {
+      const pool = state.activeChip === "excluded" ? state.masterPlaces.filter((p) => !state.excluded[p.id]) : state.filteredPlaces;
+      if (!pool.length) return showToast("目前清單沒有可抽的店家");
+      if (state.spinTimer) clearInterval(state.spinTimer);
+      const modal = document.getElementById("randomModal"), card = document.getElementById("randomModalCard");
+      const st = document.getElementById("randomStatusText"), nm = document.getElementById("randomWinnerName");
+      const bg = document.getElementById("randomWinnerBadges"), mt = document.getElementById("randomWinnerMeta");
+      modal.classList.remove("hidden"); card.classList.add("slot-flash");
+      st.textContent = `從 ${pool.length} 家中抽選中...`; bg.innerHTML = "";
+      let t = 0;
+      state.spinTimer = setInterval(() => {
+        const p = pool[Math.floor(Math.random() * pool.length)];
+        nm.textContent = p.name; mt.textContent = p.address;
+        if (++t >= 14) {
+          clearInterval(state.spinTimer); state.spinTimer = null; card.classList.remove("slot-flash");
+          const w = ensureLinks(pool[Math.floor(Math.random() * pool.length)]);
+          state.lastWinner = w;
+          st.textContent = `從 ${pool.length} 家中抽中！今天就吃這家：`;
+          nm.textContent = w.name; mt.textContent = `📍 ${w.address}${w.open_hours ? `｜🕒 ${w.open_hours}` : ""}`;
+          document.getElementById("randomWinnerNav").href = w.google_nav_url;
+          document.getElementById("randomWinnerReview").href = w.google_search_url;
+          bg.innerHTML = (Number.isFinite(w.distance) ? `<span class="px-2 py-0.5 rounded-md bg-teal-50 text-teal-800 font-bold">距 ${formatDistance(w.distance)}</span>` : "")
+            + renderOpenStatusBadge(w.open_hours)
+            + (w.categories || []).slice(0, 2).map((c) => `<span class="px-2 py-0.5 rounded-md bg-stone-100 text-stone-700">${escapeHtml(c)}</span>`).join("");
+          document.getElementById("favWinnerText").textContent = state.favorites[w.id] ? "已收藏" : "加入收藏";
+          if (window.lucide) lucide.createIcons();
+        }
+      }, 75);
+    }
+
+    function cycleBasemap() {
+      map.removeLayer(BASEMAPS[state.basemapIdx].layer);
+      state.basemapIdx = (state.basemapIdx + 1) % BASEMAPS.length;
+      BASEMAPS[state.basemapIdx].layer.addTo(map);
+      document.getElementById("basemapLabel").textContent = BASEMAPS[state.basemapIdx].name;
+      showToast(`已切換底圖：${BASEMAPS[state.basemapIdx].name}`);
+    }
+
+    // Event Listeners
+    document.getElementById("smartSearchForm").addEventListener("submit", (e) => {
+      e.preventDefault(); document.getElementById("smartSearchInput").blur();
+      handleSmartSearch(document.getElementById("smartSearchInput").value);
+    });
+    document.getElementById("clearSearchBtn").addEventListener("click", () => {
+      document.getElementById("smartSearchInput").value = "";
+      state.searchKeyword = ""; state.isGlobalSearch = false;
+      applyFilters(false);
+    });
+    document.getElementById("radiusSelect").addEventListener("change", (e) => {
+      state.radius = Number(e.target.value); state.isGlobalSearch = false;
+      applyFilters(true);
+    });
+    document.getElementById("searchAreaPillBtn").addEventListener("click", () => {
+      const c = map.getCenter();
+      setCenter(Number(c.lat.toFixed(5)), Number(c.lng.toFixed(5)), "此區地圖中心");
+    });
+    document.getElementById("hotspotButtons").addEventListener("click", (e) => {
+      const b = e.target.closest(".hotspot-btn");
+      if (b) setCenter(Number(b.dataset.lat), Number(b.dataset.lng), b.dataset.name);
+    });
+    document.getElementById("filterChips").addEventListener("click", (e) => {
+      const b = e.target.closest(".chip-btn");
+      if (b) { state.activeChip = b.dataset.chip; applyFilters(b.dataset.chip === "favorites"); }
+    });
+    document.getElementById("openNowToggleBtn").addEventListener("click", () => { state.excludeClosed = !state.excludeClosed; applyFilters(false); });
+
+    document.getElementById("fabLocateBtn").addEventListener("click", () => {
+      if (!navigator.geolocation) return showToast("瀏覽器不支援 GPS 定位");
+      showToast("正在定位你的位置...");
+      navigator.geolocation.getCurrentPosition(
+        (pos) => setCenter(pos.coords.latitude, pos.coords.longitude, "我的目前位置"),
+        () => showToast("無法取得定位權限，請改點上方區域快選"),
+        { timeout: 8000 }
+      );
+    });
+    document.getElementById("fabFitBtn").addEventListener("click", fitMapToMarkers);
+    document.getElementById("fabBasemapBtn").addEventListener("click", cycleBasemap);
+    document.getElementById("toolsBasemapBtn").addEventListener("click", cycleBasemap);
+    document.getElementById("pwaInstallBtn").addEventListener("click", triggerInstall);
+    document.getElementById("desktopInstallBtn").addEventListener("click", triggerInstall);
+
+    document.querySelectorAll(".mobile-nav-btn").forEach((b) => b.addEventListener("click", () => {
+      const t = b.dataset.nav;
+      if (t === "tools") return document.getElementById("toolsModal").classList.remove("hidden");
+      if (t === "favorites") { state.activeChip = "favorites"; applyFilters(false); return setMobileTab("favorites"); }
+      if (t === "list") { if (state.activeChip === "favorites" || state.activeChip === "excluded") { state.activeChip = "all"; applyFilters(false); } return setMobileTab("list"); }
+      setMobileTab("map");
+    }));
+    document.getElementById("viewFavsOnMapBtn").addEventListener("click", () => { setMobileTab("map"); setTimeout(fitMapToMarkers, 100); });
+    document.getElementById("mobileRandomBtn").addEventListener("click", runRandomPicker);
+    document.getElementById("desktopRandomBtn").addEventListener("click", runRandomPicker);
+    document.getElementById("rerollBtn").addEventListener("click", runRandomPicker);
+    document.getElementById("closeRandomModalBtn").addEventListener("click", () => { if (state.spinTimer) clearInterval(state.spinTimer); document.getElementById("randomModal").classList.add("hidden"); });
+    document.getElementById("randomModal").addEventListener("click", (e) => { if (e.target.id === "randomModal") { if (state.spinTimer) clearInterval(state.spinTimer); document.getElementById("randomModal").classList.add("hidden"); } });
+    document.getElementById("locateWinnerBtn").addEventListener("click", () => { if (!state.lastWinner) return; document.getElementById("randomModal").classList.add("hidden"); selectPlace(state.lastWinner.id, true); });
+    document.getElementById("favWinnerBtn").addEventListener("click", () => { if (!state.lastWinner) return; toggleFavorite(state.lastWinner); document.getElementById("favWinnerText").textContent = state.favorites[state.lastWinner.id] ? "已收藏" : "加入收藏"; });
+    document.getElementById("copyWinnerAddrBtn").addEventListener("click", () => { if (state.lastWinner) copyText(`${state.lastWinner.name} ${state.lastWinner.address}`, "已複製店名與地址！"); });
+    document.getElementById("excludeWinnerBtn").addEventListener("click", () => {
+      const p = state.lastWinner; if (!p) return;
+      state.excluded[p.id] = p; saveStorage(STORAGE_EXCLUDED_KEY, state.excluded); applyFilters(false);
+      if (state.filteredPlaces.length) runRandomPicker(); else document.getElementById("randomModal").classList.add("hidden");
+    });
+
+    document.getElementById("desktopToolsBtn").addEventListener("click", () => document.getElementById("toolsModal").classList.remove("hidden"));
+    document.getElementById("closeToolsModalBtn").addEventListener("click", () => document.getElementById("toolsModal").classList.add("hidden"));
+    document.getElementById("toolsModal").addEventListener("click", (e) => { if (e.target.id === "toolsModal") document.getElementById("toolsModal").classList.add("hidden"); });
+    document.getElementById("clearExcludedBtn").addEventListener("click", () => { state.excluded = {}; saveStorage(STORAGE_EXCLUDED_KEY, {}); state.activeChip = "all"; applyFilters(false); });
+
+    document.getElementById("shareFavsBtn").addEventListener("click", () => {
+      const favs = Object.values(state.favorites).map(ensureLinks);
+      if (!favs.length) return showToast("尚未收藏任何店家");
+      const text = ["【我的臺中美食收藏】", ...favs.map((f, i) => `${i + 1}. ${f.name}｜${f.address}\n   ${f.google_nav_url}`)].join("\n");
+      if (navigator.share) navigator.share({ title: "我的臺中美食收藏", text }).catch(() => {});
+      else copyText(text, "已複製收藏清單！");
+    });
+
+    document.getElementById("restaurantList").addEventListener("click", (e) => {
+      if (e.target.closest(".nav-link")) return;
+      if (e.target.closest("#loadMoreBtn")) { state.visibleLimit += PAGE_SIZE; return renderList(); }
+      const rBtn = e.target.closest(".restore-btn");
+      if (rBtn) { delete state.excluded[rBtn.dataset.restoreId]; saveStorage(STORAGE_EXCLUDED_KEY, state.excluded); return applyFilters(false); }
+      const eBtn = e.target.closest(".exclude-btn");
+      if (eBtn) { const p = state.filteredPlaces.find((x) => x.id === eBtn.dataset.excludeId); if (p) { state.excluded[p.id] = p; saveStorage(STORAGE_EXCLUDED_KEY, state.excluded); applyFilters(false); showToast(`已略過「${p.name}」`); } return; }
+      const fBtn = e.target.closest(".fav-btn");
+      if (fBtn) { const p = state.filteredPlaces.find((x) => x.id === fBtn.dataset.favId) || state.favorites[fBtn.dataset.favId]; if (p) toggleFavorite(p); return; }
+      const card = e.target.closest(".place-card");
+      if (card && state.activeChip !== "excluded") selectPlace(card.dataset.id, true);
+    });
+
+    document.getElementById("exportJsonBtn").addEventListener("click", () => {
+      if (!state.filteredPlaces.length) return showToast("目前無資料可匯出");
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([JSON.stringify(state.filteredPlaces, null, 2)], { type: "application/json" }));
+      a.download = `taichung_food_${state.filteredPlaces.length}.json`; a.click();
+    });
+
+    const fileInput = document.getElementById("jsonFileInput");
+    document.getElementById("importJsonBtn").addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", (e) => {
+      const f = e.target.files?.[0]; if (!f) return;
+      const rd = new FileReader();
+      rd.onload = () => {
+        try {
+          const parsed = JSON.parse(String(rd.result || ""));
+          const arr = Array.isArray(parsed) ? parsed : (parsed.places || parsed.Restaurants || []);
+          const imp = arr.filter((x) => x && (x.n || x.name) && Number.isFinite(Number(x.la ?? x.lat))).map(unpackRecord);
+          if (!imp.length) return showToast("找不到有效經緯度資料");
+          state.masterPlaces = imp; state.activeChip = "all"; state.isGlobalSearch = false;
+          document.getElementById("toolsModal").classList.add("hidden");
+          applyFilters(true);
+          showToast(`成功匯入 ${imp.length} 家！`);
+        } catch { showToast("JSON 格式解析失敗"); } finally { fileInput.value = ""; }
+      };
+      rd.readAsText(f, "utf-8");
+    });
+
+    if (window.lucide) lucide.createIcons();
+    initStaticDatabase();
+  </script>
+</body>
+</html>
