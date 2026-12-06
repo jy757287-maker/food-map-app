@@ -1,19 +1,6 @@
-import fs from "node:fs/promises";
-
-const ENDPOINTS = [
-  "https://overpass-api.de/api/interpreter",
-  "https://overpass.private.coffee/api/interpreter",
-  "https://lz4.overpass-api.de/api/interpreter",
-  "https://z.overpass-api.de/api/interpreter"
-];
-
-// 將全臺中切成 4 個區塊分批抓取，單次負擔小、成功率極高
-const TAICHUNG_TILES = [
-  { name: "市區南半（中/西/南/東/南屯/大里/烏日/霧峰）", bbox: "24.00,120.58,24.16,120.76" },
-  { name: "市區北半（北/西屯/北屯/太平/潭子/大雅）", bbox: "24.16,120.58,24.25,120.76" },
-  { name: "海線全區（清水/沙鹿/梧棲/龍井/大肚/大甲/外埔）", bbox: "24.15,120.48,24.42,120.66" },
-  { name: "山線豐原（豐原/后里/神岡/石岡/東勢/新社）", bbox: "24.18,120.66,24.36,120.88" }
-];
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import readline from "node:readline";
 
 const AMENITY_MAP = {
   restaurant: { label: "餐廳", group: "restaurant" },
@@ -42,114 +29,102 @@ const CUISINE_ZH = {
   dumpling: "水餃", curry: "咖哩", bento: "便當"
 };
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function getCenterCoords(geom) {
+  if (!geom || !geom.coordinates) return null;
+  if (geom.type === "Point") return geom.coordinates;
+  let ring = null;
+  if (geom.type === "LineString") ring = geom.coordinates;
+  else if (geom.type === "Polygon") ring = geom.coordinates[0];
+  else if (geom.type === "MultiPolygon") ring = geom.coordinates[0]?.[0];
+  if (!Array.isArray(ring) || ring.length === 0) return null;
 
-async function fetchTile(tile) {
-  const ql = `
-    [out:json][timeout:45];
-    (
-      node["amenity"~"^(restaurant|cafe|fast_food|food_court|ice_cream|bar|pub|biergarten)$"]["name"](${tile.bbox});
-      way["amenity"~"^(restaurant|cafe|fast_food|food_court|ice_cream|bar|pub|biergarten)$"]["name"](${tile.bbox});
-      node["shop"~"^(bakery|beverages|coffee|tea|pastry)$"]["name"](${tile.bbox});
-    );
-    out center;
-  `.trim();
-
-  const body = "data=" + encodeURIComponent(ql);
-
-  for (let round = 1; round <= 2; round++) {
-    for (const url of ENDPOINTS) {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 45000);
-      try {
-        console.log(`[抓取中] ${tile.name} (第${round}輪 -> ${new URL(url).hostname})`);
-        const res = await fetch(url, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
-            "User-Agent": "TaichungFoodMapBot/1.0 (GitHub Actions)"
-          },
-          body,
-          signal: ctrl.signal
-        });
-        clearTimeout(timer);
-        if (!res.ok) {
-          console.warn(`  -> HTTP ${res.status}`);
-          continue;
-        }
-        const json = await res.json();
-        if (Array.isArray(json.elements)) {
-          console.log(`  -> 成功取得 ${json.elements.length} 筆原始資料`);
-          return json.elements;
-        }
-      } catch (err) {
-        clearTimeout(timer);
-        console.warn(`  -> 失敗：${err.message}`);
-      }
-      await sleep(1500);
+  let sumLng = 0, sumLat = 0, count = 0;
+  for (const pt of ring) {
+    if (Array.isArray(pt) && Number.isFinite(pt[0]) && Number.isFinite(pt[1])) {
+      sumLng += pt[0];
+      sumLat += pt[1];
+      count++;
     }
-    await sleep(4000);
   }
-  throw new Error(`區塊抓取失敗：${tile.name}`);
+  return count > 0 ? [sumLng / count, sumLat / count] : null;
 }
 
 async function main() {
-  const seenKey = new Set();
+  const inputPath = process.argv[2] || "/tmp/taichung_food.geojsonseq";
+  const rl = readline.createInterface({
+    input: fs.createReadStream(inputPath, { encoding: "utf-8" }),
+    crlfDelay: Infinity
+  });
+
+  const seen = new Set();
   const places = [];
+  let seq = 1;
 
-  for (const tile of TAICHUNG_TILES) {
+  for await (const rawLine of rl) {
+    const line = rawLine.replace(/^\u001e/, "").trim();
+    if (!line) continue;
+
+    let feat;
     try {
-      const elements = await fetchTile(tile);
-      for (const el of elements) {
-        const tags = el.tags || {};
-        const name = String(tags["name:zh-Hant"] || tags["name:zh"] || tags.name || "").trim();
-        if (!name) continue;
-
-        const lat = Number((el.lat ?? el.center?.lat)?.toFixed(5));
-        const lng = Number((el.lon ?? el.center?.lon)?.toFixed(5));
-        if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
-
-        const dedup = `${name}_${lat.toFixed(4)}_${lng.toFixed(4)}`;
-        if (seenKey.has(dedup)) continue;
-        seenKey.add(dedup);
-
-        const ti = AMENITY_MAP[tags.amenity || tags.shop || "restaurant"] || { label: "餐飲", group: "restaurant" };
-        const cuisines = tags.cuisine
-          ? String(tags.cuisine)
-              .split(";")
-              .map((c) => CUISINE_ZH[c.trim().toLowerCase()] || c.trim())
-              .filter(Boolean)
-              .slice(0, 2)
-          : [];
-
-        const city = tags["addr:city"] || "臺中市";
-        const dist = tags["addr:district"] || tags["addr:suburb"] || "";
-        const street = tags["addr:street"] || "";
-        const num = tags["addr:housenumber"] || "";
-        const addr = tags["addr:full"] || `${city}${dist}${street}${num}`.trim();
-
-        const item = {
-          id: `${el.type[0]}${el.id}`,
-          n: name,
-          a: addr || `${lat}, ${lng}`,
-          la: lat,
-          ln: lng,
-          g: ti.group,
-          c: [ti.label, ...cuisines]
-        };
-        if (tags.opening_hours) item.h = String(tags.opening_hours).trim();
-
-        places.push(item);
-      }
-    } catch (err) {
-      console.error(err.message);
+      feat = JSON.parse(line);
+    } catch {
+      continue;
     }
-    await sleep(3000);
+
+    const tags = feat?.properties;
+    if (!tags) continue;
+
+    const rawType = tags.amenity || tags.shop;
+    if (!rawType || !AMENITY_MAP[rawType]) continue;
+
+    const name = String(tags["name:zh-Hant"] || tags["name:zh"] || tags.name || "").trim();
+    if (!name) continue;
+
+    const coords = getCenterCoords(feat.geometry);
+    if (!coords) continue;
+
+    const lng = Number(coords[0].toFixed(5));
+    const lat = Number(coords[1].toFixed(5));
+    if (lat < 24.0 || lat > 24.42 || lng < 120.48 || lng > 120.88) continue;
+
+    const dedup = `${name}_${lat.toFixed(4)}_${lng.toFixed(4)}`;
+    if (seen.has(dedup)) continue;
+    seen.add(dedup);
+
+    const ti = AMENITY_MAP[rawType];
+    const cuisines = tags.cuisine
+      ? String(tags.cuisine)
+          .split(";")
+          .map((c) => CUISINE_ZH[c.trim().toLowerCase()] || c.trim())
+          .filter(Boolean)
+          .slice(0, 2)
+      : [];
+
+    const city = tags["addr:city"] || "臺中市";
+    const dist = tags["addr:district"] || tags["addr:suburb"] || "";
+    const street = tags["addr:street"] || "";
+    const num = tags["addr:housenumber"] || "";
+    const addr = tags["addr:full"] || `${city}${dist}${street}${num}`.trim();
+
+    const idPrefix = tags["@type"] ? String(tags["@type"])[0] : "p";
+    const idVal = tags["@id"] ? `${idPrefix}${tags["@id"]}` : `tc_${seq++}`;
+
+    const item = {
+      id: idVal,
+      n: name,
+      a: addr || `${lat}, ${lng}`,
+      la: lat,
+      ln: lng,
+      g: ti.group,
+      c: [ti.label, ...cuisines]
+    };
+    if (tags.opening_hours) item.h = String(tags.opening_hours).trim();
+
+    places.push(item);
   }
 
-  // 防呆保護：如果抓太少表示伺服器異常，中止寫入以保留上一版完整資料
   if (places.length < 300) {
-    console.error(`抓取數量過少（僅 ${places.length} 筆），放棄覆蓋以保留原檔案。`);
+    console.error(`解析筆數異常（僅 ${places.length} 筆），中止寫入。`);
     process.exit(1);
   }
 
@@ -159,8 +134,8 @@ async function main() {
     places
   };
 
-  await fs.writeFile("taichung_all.json", JSON.stringify(output), "utf-8");
-  console.log(`✅ 完成！已寫入 taichung_all.json，共 ${places.length} 家全臺中餐飲店家！`);
+  await fsp.writeFile("taichung_all.json", JSON.stringify(output), "utf-8");
+  console.log(`✅ 成功產生 taichung_all.json，共收錄全臺中 ${places.length} 家美食！`);
 }
 
 main();
