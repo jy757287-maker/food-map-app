@@ -15,130 +15,35 @@ jobs:
       - name: 取得專案程式碼
         uses: actions/checkout@v4
 
-      - name: 安裝地圖切割工具 (osmium-tool)
+      - name: 設定 Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: 安裝高速圖資切割工具 (osmium-tool)
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq osmium-tool
 
-      - name: 從 Geofabrik 下載台灣每日官方地圖並切出全臺中餐飲
+      - name: 從官方高速鏡像下載台灣圖資並切出全臺中餐廳
         run: |
-          curl -fSL --retry 3 -o /tmp/taiwan.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf
-          osmium extract -b 120.48,24.00,120.88,24.42 /tmp/taiwan.osm.pbf -o /tmp/taichung.osm.pbf --overwrite
+          curl -fL --retry 3 -sS -o /tmp/taiwan.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf
+          osmium extract -b 120.48,24.00,120.88,24.42 /tmp/taiwan.osm.pbf -o /tmp/taichung.osm.pbf
           osmium tags-filter /tmp/taichung.osm.pbf \
-            nw/amenity=restaurant,cafe,fast_food,food_court,ice_cream,bar,pub,biergarten \
-            nw/shop=bakery,beverages,coffee,tea,pastry \
-            -o /tmp/taichung-food.osm.pbf --overwrite
-          osmium export /tmp/taichung-food.osm.pbf -o /tmp/taichung-food.geojson --overwrite
+            nwr/amenity=restaurant,cafe,fast_food,food_court,ice_cream,bar,pub,biergarten \
+            nwr/shop=bakery,beverages,coffee,tea,pastry \
+            -o /tmp/taichung_food.osm.pbf
+          osmium export /tmp/taichung_food.osm.pbf --attributes=type,id -f geojsonseq -o /tmp/taichung_food.geojsonseq
 
-      - name: 整理並輸出 taichung_all.json
-        run: |
-          node << 'EOF'
-          const fs = require("fs");
-          const crypto = require("crypto");
-
-          const AMENITY_MAP = {
-            restaurant: { label: "餐廳", group: "restaurant" },
-            food_court: { label: "美食街", group: "restaurant" },
-            fast_food: { label: "小吃／速食", group: "fast_food" },
-            cafe: { label: "咖啡廳", group: "cafe" },
-            ice_cream: { label: "冰品甜點", group: "cafe" },
-            bar: { label: "餐酒館", group: "bar" },
-            pub: { label: "居酒屋／酒吧", group: "bar" },
-            biergarten: { label: "餐酒館", group: "bar" },
-            bakery: { label: "烘焙麵包", group: "drink_bakery" },
-            beverages: { label: "飲料店", group: "drink_bakery" },
-            coffee: { label: "咖啡專賣", group: "cafe" },
-            tea: { label: "茶飲店", group: "drink_bakery" },
-            pastry: { label: "甜點烘焙", group: "cafe" }
-          };
-
-          const CUISINE_ZH = {
-            chinese: "中式", taiwanese: "台式", japanese: "日式", korean: "韓式",
-            italian: "義式", american: "美式", thai: "泰式", vietnamese: "越式",
-            indian: "印度", ramen: "拉麵", noodle: "麵食", noodles: "麵食",
-            sushi: "壽司", burger: "漢堡", pizza: "披薩", coffee_shop: "咖啡",
-            bubble_tea: "手搖飲", tea: "茶飲", breakfast: "早午餐", brunch: "早午餐",
-            steak_house: "牛排", seafood: "海鮮", hotpot: "火鍋", hot_pot: "火鍋",
-            bbq: "燒烤", vegetarian: "蔬食", dessert: "甜點", chicken: "炸雞",
-            dumpling: "水餃", curry: "咖哩", bento: "便當"
-          };
-
-          function getCenter(geom) {
-            if (!geom || !geom.coordinates) return null;
-            if (geom.type === "Point") return geom.coordinates;
-            let pts = [];
-            if (geom.type === "LineString") pts = geom.coordinates;
-            else if (geom.type === "Polygon") pts = geom.coordinates[0] || [];
-            else if (geom.type === "MultiPolygon") pts = (geom.coordinates[0] && geom.coordinates[0][0]) || [];
-            if (!pts.length) return null;
-            let sx = 0, sy = 0;
-            for (const p of pts) { sx += p[0]; sy += p[1]; }
-            return [sx / pts.length, sy / pts.length];
-          }
-
-          const raw = JSON.parse(fs.readFileSync("/tmp/taichung-food.geojson", "utf8"));
-          const seen = new Set();
-          const places = [];
-
-          for (const feat of raw.features || []) {
-            const tags = feat.properties || {};
-            const name = String(tags["name:zh-Hant"] || tags["name:zh"] || tags.name || "").trim();
-            if (!name) continue;
-
-            const pt = getCenter(feat.geometry);
-            if (!pt) continue;
-            const lng = Number(pt[0].toFixed(5));
-            const lat = Number(pt[1].toFixed(5));
-            if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
-            if (lat < 24.00 || lat > 24.42 || lng < 120.48 || lng > 120.88) continue;
-
-            const dedupKey = `${name}_${lat.toFixed(4)}_${lng.toFixed(4)}`;
-            if (seen.has(dedupKey)) continue;
-            seen.add(dedupKey);
-
-            const ti = AMENITY_MAP[tags.amenity || tags.shop || "restaurant"] || { label: "餐飲", group: "restaurant" };
-            const cuisines = tags.cuisine
-              ? String(tags.cuisine).split(";").map((c) => CUISINE_ZH[c.trim().toLowerCase()] || c.trim()).filter(Boolean).slice(0, 2)
-              : [];
-
-            const city = tags["addr:city"] || "臺中市";
-            const dist = tags["addr:district"] || tags["addr:suburb"] || "";
-            const street = tags["addr:street"] || "";
-            const num = tags["addr:housenumber"] || "";
-            const addr = tags["addr:full"] || `${city}${dist}${street}${num}`.trim();
-
-            const stableId = crypto.createHash("md5").update(dedupKey).digest("hex").slice(0, 10);
-            const item = {
-              id: `tc_${stableId}`,
-              n: name,
-              a: addr || `${lat}, ${lng}`,
-              la: lat,
-              ln: lng,
-              g: ti.group,
-              c: [ti.label, ...cuisines]
-            };
-            if (tags.opening_hours) item.h = String(tags.opening_hours).trim();
-            places.push(item);
-          }
-
-          if (places.length < 200) {
-            console.error("抓取筆數異常過少：", places.length);
-            process.exit(1);
-          }
-
-          fs.writeFileSync("taichung_all.json", JSON.stringify({
-            updated_at: new Date().toISOString(),
-            count: places.length,
-            places
-          }));
-          console.log(`✅ 成功產生 taichung_all.json，共 ${places.length} 家全臺中餐飲店家！`);
-          EOF
+      - name: 打包成極速精簡版 taichung_all.json
+        run: node scripts/fetch_taichung.mjs /tmp/taichung_food.geojsonseq
 
       - name: 自動提交並發佈更新
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add taichung_all.json
-          git diff --staged --quiet || git commit -m "chore: 自動更新全臺中美食資料"
-          git pull --rebase
-          git push
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: 自動更新全臺中美食資料"
+            git push
+          fi
