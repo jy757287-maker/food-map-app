@@ -27,21 +27,22 @@ jobs:
       - name: 取得專案程式碼
         uses: actions/checkout@v4
 
-      - name: 設定 Node.js 20 與 Python
+      - name: 設定 Node.js 20
         uses: actions/setup-node@v4
         with:
           node-version: "20"
 
-      - name: 安裝工具 (osmium-tool + DuckDB)
+      - name: 安裝工具 (osmium-tool + DuckDB 獨立環境)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq osmium-tool
-          python3 -m pip install -q duckdb
+          sudo apt-get install -y -qq osmium-tool python3-venv
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q duckdb
 
       - name: 來源 1：抓取最新 Overture Maps 台灣餐飲 (Amazon S3)
         continue-on-error: true
         run: |
-          python3 - << 'PYEOF'
+          /tmp/venv/bin/python3 - << 'PYEOF'
           import json, urllib.request, duckdb
 
           req = urllib.request.Request(
@@ -92,14 +93,23 @@ jobs:
           print("✅ Overture Maps 台灣餐飲抓取完成！")
           PYEOF
 
-      - name: 來源 2：下載最新 OpenStreetMap 台灣圖資 (Geofabrik)
+      - name: 來源 2：下載最新 OpenStreetMap 台灣圖資（含備援鏡像）
+        continue-on-error: true
         run: |
-          curl -fL --retry 3 --max-time 180 -sS -o /tmp/taiwan.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf
-          osmium tags-filter /tmp/taiwan.osm.pbf \
-            nwr/amenity=restaurant,cafe,fast_food,food_court,ice_cream,bar,pub,biergarten \
-            nwr/shop=bakery,beverages,coffee,tea,pastry \
-            -o /tmp/taiwan_food.osm.pbf
-          osmium export /tmp/taiwan_food.osm.pbf --attributes=type,id -f geojsonseq -o /tmp/taiwan_food.geojsonseq
+          echo "⬇️ 嘗試從 Geofabrik 下載台灣圖資..."
+          if ! curl -fL -A "TaiwanFoodMapBot/1.0" --retry 3 --retry-delay 5 --max-time 300 -sS -o /tmp/taiwan.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf; then
+            echo "⚠️ Geofabrik 忙碌，切換備援站 openstreetmap.fr..."
+            curl -fL -A "TaiwanFoodMapBot/1.0" --retry 3 --retry-delay 5 --max-time 300 -sS -o /tmp/taiwan.osm.pbf https://download.openstreetmap.fr/extracts/asia/taiwan-latest.osm.pbf
+          fi
+
+          if [ -s /tmp/taiwan.osm.pbf ]; then
+            osmium tags-filter /tmp/taiwan.osm.pbf \
+              nwr/amenity=restaurant,cafe,fast_food,food_court,ice_cream,bar,pub,biergarten \
+              nwr/shop=bakery,beverages,coffee,tea,pastry \
+              -o /tmp/taiwan_food.osm.pbf
+            osmium export /tmp/taiwan_food.osm.pbf --attributes=type,id -f geojsonseq -o /tmp/taiwan_food.geojsonseq
+            echo "✅ OpenStreetMap 台灣餐飲提取完成！"
+          fi
 
       - name: 雙資料庫融合＋交叉踢除歇業店家＋分區打包
         run: node scripts/fetch_taichung.mjs /tmp/taiwan_food.geojsonseq /tmp/overture_tw.ndjson
