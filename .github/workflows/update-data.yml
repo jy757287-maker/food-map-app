@@ -1,49 +1,137 @@
-name: 自動更新全臺中美食資料
+name: 全台灣美食自動更新與發佈（Overture＋OSM）
 
 on:
   workflow_dispatch:
   schedule:
+    # 每週日台灣時間凌晨 04:00 自動抓最新資料並發佈網站
     - cron: "0 20 * * 6"
+  push:
+    branches: ["main"]
+    paths-ignore:
+      - "data/**"
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
 
 jobs:
-  update-taichung-food:
+  update-data:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: 取得專案程式碼
         uses: actions/checkout@v4
 
-      - name: 設定 Node.js 20
+      - name: 設定 Node.js 20 與 Python
         uses: actions/setup-node@v4
         with:
           node-version: "20"
 
-      - name: 安裝高速圖資切割工具 (osmium-tool)
+      - name: 安裝工具 (osmium-tool + DuckDB)
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq osmium-tool
+          python3 -m pip install -q duckdb
 
-      - name: 從官方高速鏡像下載台灣圖資並切出全臺中餐廳
+      - name: 來源 1：抓取最新 Overture Maps 台灣餐飲 (Amazon S3)
+        continue-on-error: true
         run: |
-          curl -fL --retry 3 -sS -o /tmp/taiwan.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf
-          osmium extract -b 120.48,24.00,120.88,24.42 /tmp/taiwan.osm.pbf -o /tmp/taichung.osm.pbf
-          osmium tags-filter /tmp/taichung.osm.pbf \
+          python3 - << 'PYEOF'
+          import json, urllib.request, duckdb
+
+          req = urllib.request.Request(
+              "https://stac.overturemaps.org/catalog.json",
+              headers={"User-Agent": "TaiwanFoodMapBot/1.0"}
+          )
+          with urllib.request.urlopen(req, timeout=25) as resp:
+              catalog = json.loads(resp.read().decode("utf-8"))
+          release = catalog.get("latest")
+          if not release:
+              raise RuntimeError("無法取得 Overture 最新版本號")
+          print(f"📦 最新 Overture Maps 版本：{release}")
+
+          s3_path = f"s3://overturemaps-us-west-2/release/{release}/theme=places/type=place/*"
+          con = duckdb.connect()
+          con.execute("INSTALL spatial; LOAD spatial; INSTALL httpfs; LOAD httpfs;")
+          con.execute("SET s3_region='us-west-2';")
+
+          cols = [r[0] for r in con.execute(
+              f"DESCRIBE SELECT * FROM read_parquet('{s3_path}', filename=false, hive_partitioning=1) LIMIT 0"
+          ).fetchall()]
+
+          if "taxonomy" in cols:
+              cat_filter = "list_contains(taxonomy.hierarchy, 'eat_and_drink')"
+              cat_select = "taxonomy.primary AS primary_cat, basic_category" if "basic_category" in cols else "taxonomy.primary AS primary_cat, '' AS basic_category"
+          else:
+              cat_filter = "categories.primary IS NOT NULL"
+              cat_select = "categories.primary AS primary_cat, '' AS basic_category"
+
+          con.execute(f"""
+            COPY (
+              SELECT
+                id,
+                names.primary AS primary_name,
+                to_json(names.common) AS common_names,
+                {cat_select},
+                operating_status,
+                confidence,
+                to_json(addresses) AS addresses_json,
+                ST_Y(geometry) AS lat,
+                ST_X(geometry) AS lng
+              FROM read_parquet('{s3_path}', filename=false, hive_partitioning=1)
+              WHERE bbox.xmin BETWEEN 118.1 AND 122.1
+                AND bbox.ymin BETWEEN 21.8 AND 26.5
+                AND {cat_filter}
+            ) TO '/tmp/overture_tw.ndjson' (FORMAT JSON);
+          """)
+          print("✅ Overture Maps 台灣餐飲抓取完成！")
+          PYEOF
+
+      - name: 來源 2：下載最新 OpenStreetMap 台灣圖資 (Geofabrik)
+        run: |
+          curl -fL --retry 3 --max-time 180 -sS -o /tmp/taiwan.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf
+          osmium tags-filter /tmp/taiwan.osm.pbf \
             nwr/amenity=restaurant,cafe,fast_food,food_court,ice_cream,bar,pub,biergarten \
             nwr/shop=bakery,beverages,coffee,tea,pastry \
-            -o /tmp/taichung_food.osm.pbf
-          osmium export /tmp/taichung_food.osm.pbf --attributes=type,id -f geojsonseq -o /tmp/taichung_food.geojsonseq
+            -o /tmp/taiwan_food.osm.pbf
+          osmium export /tmp/taiwan_food.osm.pbf --attributes=type,id -f geojsonseq -o /tmp/taiwan_food.geojsonseq
 
-      - name: 打包成極速精簡版 taichung_all.json
-        run: node scripts/fetch_taichung.mjs /tmp/taichung_food.geojsonseq
+      - name: 雙資料庫融合＋交叉踢除歇業店家＋分區打包
+        run: node scripts/fetch_taichung.mjs /tmp/taiwan_food.geojsonseq /tmp/overture_tw.ndjson
 
-      - name: 自動提交並發佈更新
+      - name: 自動存檔至專案
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add taichung_all.json
+          git add data/
           if ! git diff --staged --quiet; then
-            git commit -m "chore: 自動更新全臺中美食資料"
+            git commit -m "chore: 自動更新全台灣美食資料（Overture＋OSM融合）"
             git push
           fi
+
+  deploy-pages:
+    needs: update-data
+    if: always() && (needs.update-data.result == 'success' || needs.update-data.result == 'skipped')
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: 取得最新專案檔案
+        uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: 設定 GitHub Pages
+        uses: actions/configure-pages@v5
+      - name: 上傳網站檔案
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "."
+      - name: 自動發佈上線
+        id: deployment
+        uses: actions/deploy-pages@v4
