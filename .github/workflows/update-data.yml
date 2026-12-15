@@ -66,7 +66,7 @@ jobs:
           ).fetchall()]
 
           if "taxonomy" in cols:
-              cat_filter = "list_contains(taxonomy.hierarchy, 'eat_and_drink')"
+              cat_filter = "(list_contains(taxonomy.hierarchy, 'food_and_drink') OR list_contains(taxonomy.hierarchy, 'eat_and_drink'))"
               cat_select = "taxonomy.primary AS primary_cat, basic_category" if "basic_category" in cols else "taxonomy.primary AS primary_cat, '' AS basic_category"
           else:
               cat_filter = "categories.primary IS NOT NULL"
@@ -92,6 +92,7 @@ jobs:
           """)
           print("✅ Overture Maps 台灣餐飲抓取完成！")
           PYEOF
+          wc -l /tmp/overture_tw.ndjson
 
       - name: 來源 2：下載最新 OpenStreetMap 台灣圖資（含備援鏡像）
         continue-on-error: true
@@ -99,7 +100,7 @@ jobs:
           echo "⬇️ 嘗試從 Geofabrik 下載台灣圖資..."
           if ! curl -fL -A "TaiwanFoodMapBot/1.0" --retry 3 --retry-delay 5 --max-time 300 -sS -o /tmp/taiwan.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf; then
             echo "⚠️ Geofabrik 忙碌，切換備援站 openstreetmap.fr..."
-            curl -fL -A "TaiwanFoodMapBot/1.0" --retry 3 --retry-delay 5 --max-time 300 -sS -o /tmp/taiwan.osm.pbf https://download.openstreetmap.fr/extracts/asia/taiwan-latest.osm.pbf
+            curl -fL -A "TaiwanFoodMapBot/1.0" --retry 3 --retry-delay 5 --max-time 300 -sS -o /tmp/taiwan.osm.pbf https://download.openstreetmap.fr/extracts/asia/taiwan.osm.pbf
           fi
 
           if [ -s /tmp/taiwan.osm.pbf ]; then
@@ -109,6 +110,7 @@ jobs:
               -o /tmp/taiwan_food.osm.pbf
             osmium export /tmp/taiwan_food.osm.pbf --attributes=type,id -f geojsonseq -o /tmp/taiwan_food.geojsonseq
             echo "✅ OpenStreetMap 台灣餐飲提取完成！"
+            wc -l /tmp/taiwan_food.geojsonseq
           fi
 
       - name: 雙資料庫融合＋交叉踢除歇業店家＋分區打包
